@@ -1,0 +1,105 @@
+import websocket
+import json
+
+# Replace with your actual Deriv API token (requires 'Trade' scope)
+API_TOKEN = "YOUR_DERIV_API_TOKEN"
+APP_ID = "1089"  # Default App ID
+
+# Strategy Configurations
+MARKET = "R_100"          # Volatility 100 Index
+STAKE = 1.0               # Stake amount in USD
+DURATION = 1              # Contract duration (ticks)
+CONTRACT_TYPE = "DIGITDIFF" # Options: DIGITMATCH, DIGITDIFF, DIGITEVEN, DIGITODD, DIGITOVER, DIGITUNDER
+PREDICTED_BARRIER = "0"   # Predicted digit (0-9) for MATCH/DIFF/OVER/UNDER
+
+# Tracking State
+last_digits_history = []
+in_trade = False
+
+def buy_digit_contract(ws):
+    global in_trade
+    in_trade = True
+    
+    # Direct trade execution payload (no proposal ID required)
+    buy_request = {
+        "buy": 1,
+        "price": STAKE,
+        "parameters": {
+            "amount": STAKE,
+            "basis": "stake",
+            "contract_type": CONTRACT_TYPE,
+            "currency": "USD",
+            "duration": DURATION,
+            "duration_unit": "t",
+            "symbol": MARKET,
+            "barrier": PREDICTED_BARRIER  # Set target digit (0-9)
+        }
+    }
+    ws.send(json.dumps(buy_request))
+    print(f"\n[ENTRY TRIGGERED] Buying {CONTRACT_TYPE} on digit {PREDICTED_BARRIER} for ${STAKE}")
+
+def on_open(ws):
+    print("Connecting... Authorizing Token...")
+    ws.send(json.dumps({"authorize": API_TOKEN}))
+
+def on_message(ws, message):
+    global in_trade, last_digits_history
+    data = json.loads(message)
+
+    # 1. Authorization Response
+    if data.get("msg_type") == "authorize":
+        print(f"Authorized successfully as: {data['authorize']['email']}")
+        print(f"Subscribing to live ticks for {MARKET}...")
+        ws.send(json.dumps({"ticks": MARKET}))
+
+    # 2. Incoming Live Ticks & Entry Logic
+    elif data.get("msg_type") == "tick":
+        quote = data['tick']['quote']
+        pip_size = data['tick']['pip_size']
+        last_digit = int(str(round(quote, pip_size))[-1])
+
+        last_digits_history.append(last_digit)
+        if len(last_digits_history) > 20:
+            last_digits_history.pop(0)
+
+        print(f"Tick Price: {quote} | Last Digit: {last_digit}", end="\r")
+
+        # ENTRY POINT CONDITION
+        # Example Trigger: Open a DIGITDIFF contract if digit '0' appears twice in the last 3 ticks
+        if not in_trade and len(last_digits_history) >= 3:
+            recent_three = last_digits_history[-3:]
+            
+            # Custom Entry Logic
+            if recent_three.count(0) >= 2:
+                buy_digit_contract(ws)
+
+    # 3. Handle Buy Order Response
+    elif data.get("msg_type") == "buy":
+        if "error" in data:
+            print(f"\n[ERROR] Trade failed: {data['error']['message']}")
+            in_trade = False
+        else:
+            contract_id = data['buy']['contract_id']
+            print(f"\n[SUCCESS] Contract Purchased! ID: {contract_id}")
+            # Subscribe to contract outcome
+            ws.send(json.dumps({"proposal_open_contract": 1, "contract_id": contract_id, "subscribe": 1}))
+
+    # 4. Handle Contract Result (Exit Spot / Win / Loss)
+    elif data.get("msg_type") == "proposal_open_contract":
+        contract = data.get("proposal_open_contract", {})
+        if contract.get("is_sold"):
+            status = contract.get("status")
+            profit = contract.get("profit")
+            print(f"[RESULT] Contract Closed: {status.upper()} | Profit/Loss: ${profit}")
+            in_trade = False  # Reset flag to allow next trade entry
+
+def on_error(ws, error):
+    print("WebSocket Error:", error)
+
+def on_close(ws, close_status_code, close_msg):
+    print("Connection closed")
+
+if __name__ == "__main__":
+    ws_url = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+    ws = websocket.WebSocketApp(ws_url, on_open=on_open, on_message=on_message, on_error=on_error, on_close=on_close)
+    ws.run_forever()
