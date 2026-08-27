@@ -164,7 +164,8 @@
         digitHistory = [];
         log('Connecting to Deriv...', 'info');
 
-        ws = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=1089');
+        
+ws = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=61166');
 
         ws.onopen = () => ws.send(JSON.stringify({ authorize: token }));
 
